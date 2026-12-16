@@ -1,0 +1,75 @@
+name: ci-flags
+on:
+  - push
+  - pull_request
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The haskell-ci workflow only builds with the default cabal flags. Run the
+  # test suite with each non-default code path at least once: the SSE 4.2
+  # cache-line search, the pure Haskell (portable) build, bounds-checked
+  # array access, and the safe representation used without unsafe-tricks.
+  flags:
+    name: flags ${{ matrix.flags }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GHC_VERSION: '9.12.4'
+      CABAL_VERSION: '3.16.0.0'
+    strategy:
+      matrix:
+        flags:
+          - '+sse42'
+          - '+portable'
+          - '+bounds-checking'
+          - '-unsafe-tricks'
+      fail-fast: false
+    steps:
+      - name: Install GHC and cabal
+        run: |
+          mkdir -p "$HOME/.ghcup/bin"
+          curl -sL https://downloads.haskell.org/ghcup/0.1.50.1/x86_64-linux-ghcup-0.1.50.1 > "$HOME/.ghcup/bin/ghcup"
+          chmod a+x "$HOME/.ghcup/bin/ghcup"
+          "$HOME/.ghcup/bin/ghcup" install ghc "$GHC_VERSION" --set || (cat "$HOME"/.ghcup/logs/*.* && false)
+          "$HOME/.ghcup/bin/ghcup" install cabal "$CABAL_VERSION" --set || (cat "$HOME"/.ghcup/logs/*.* && false)
+          echo "$HOME/.ghcup/bin" >> "$GITHUB_PATH"
+          # Keep the store at ~/.cabal/store (cached below) rather than in
+          # the XDG directories newer cabal versions use by default.
+          echo "CABAL_DIR=$HOME/.cabal" >> "$GITHUB_ENV"
+      - name: Check out
+        uses: actions/checkout@v7
+      - name: Update package index
+        run: cabal update
+      - name: Restore cabal store
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cabal/store
+          key: flags-${{ runner.os }}-ghc-${{ env.GHC_VERSION }}-${{ matrix.flags }}-${{ github.sha }}
+          restore-keys: flags-${{ runner.os }}-ghc-${{ env.GHC_VERSION }}-${{ matrix.flags }}-
+      - name: Build dependencies
+        run: cabal build --enable-tests --flags='${{ matrix.flags }}' --only-dependencies all
+      - name: Save cabal store
+        uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: ~/.cabal/store
+          key: flags-${{ runner.os }}-ghc-${{ env.GHC_VERSION }}-${{ matrix.flags }}-${{ github.sha }}
+      - name: Test
+        run: cabal test --enable-tests --flags='${{ matrix.flags }}' --test-show-details=direct all
+
+  # Standalone C checks of the cache-line search, for both the default and
+  # SSE 4.2 implementations.
+  cbits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+      - name: Run C checks
+        run: make -C cbits check
