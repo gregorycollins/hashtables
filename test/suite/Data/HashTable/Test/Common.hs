@@ -533,9 +533,8 @@ testFromListWithSizeHint prefix dummyArg =
 
 ------------------------------------------------------------------------------
 -- | 'computeOverhead' gives a finite, positive number of words per mapping
--- for a non-empty table, whatever its size hint, growth and deletions. An
--- empty table has no mappings to share the overhead, so the result may be
--- infinite, but it must not be NaN or negative. The call must not change
+-- for a non-empty table, whatever its size hint, growth and deletions, and
+-- 0 for an empty one (new, or emptied by deletes). The call must not change
 -- the table.
 testComputeOverhead :: HashTest
 testComputeOverhead prefix dummyArg =
@@ -565,7 +564,7 @@ testComputeOverhead prefix dummyArg =
 
     checkOverhead ht what model = do
         o <- run $ computeOverhead ht
-        let ok | null model = not (isNaN o) && o > 0
+        let ok | null model = o == 0
                | otherwise  = not (isNaN o || isInfinite o) && o > 0
         when (not ok) $
             fail $ "computeOverhead " ++ what ++ " with " ++ show (length model)

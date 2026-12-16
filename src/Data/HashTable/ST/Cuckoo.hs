@@ -211,7 +211,9 @@ computeOverhead htRef = readRef htRef >>= work
                + 2 * (totSz - nFilled)           -- two words per non-filled entry
                + 12                              -- fixed overhead
 
-        return $! fromIntegral (oh::Int) / fromIntegral nFilled
+        return $! if nFilled == 0
+                    then 0
+                    else fromIntegral (oh::Int) / fromIntegral nFilled
 
       where
         hashCodesPerWord = (finiteBitSize (0 :: Int)) `div` 16

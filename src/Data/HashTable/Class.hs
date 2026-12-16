@@ -115,7 +115,7 @@ class HashTable h where
 
     -- | Computes the overhead (in words) per key-value mapping. Used for
     -- debugging, etc; time complexity depends on the underlying hash table
-    -- implementation. /O(n)/.
+    -- implementation. Returns 0 for a table with no mappings. /O(n)/.
     computeOverhead :: h s k v -> ST s Double
 
 

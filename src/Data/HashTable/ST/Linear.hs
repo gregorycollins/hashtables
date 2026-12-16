@@ -311,7 +311,9 @@ computeOverhead htRef = readRef htRef >>= work
         let n = fromIntegral totElems
         let o = fromIntegral overhead
 
-        return $ (fromIntegral sz + constOverhead + o) / n
+        return $ if totElems == 0
+                   then 0
+                   else (fromIntegral sz + constOverhead + o) / n
 
       where
         constOverhead = 5.0
