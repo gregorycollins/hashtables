@@ -118,6 +118,7 @@ tests prefix dummyArg = testGroup prefix $ map f ts
          , SomeTest testComputeOverhead
          , SomeTest testHashCollisions
          , SomeTest testHashOverflow
+         , SomeTest testFoldMapM
          , SomeTest testLookupIndex
          , SomeTest testNextByIndexWalk
          ]
@@ -707,6 +708,42 @@ testHashOverflow prefix dummyArg =
               let model' = modelInsert k v model
               assertMatchesModel ("after inserting " ++ show k) ht model'
               go ht model' rest
+
+
+------------------------------------------------------------------------------
+-- | 'mapM_' runs its action exactly once per mapping, and 'foldM' threads
+-- its accumulator through every mapping in the same order 'mapM_' visits
+-- them. Checked on tables with assorted size hints, replaced values and
+-- deleted mappings, including empty ones.
+testFoldMapM :: HashTest
+testFoldMapM prefix dummyArg =
+    testProperty (prefix ++ "/foldMapM") $
+                 monadicIO $ forAllM sizedTableGen prop
+
+  where
+    prop input@(hint, kvs, dels) = do
+        announceQ "foldMapM" input
+        ht <- run $ newSized hint
+        forceType dummyArg ht
+        run $ Monad.mapM_ (uncurry $ insert ht) kvs
+        run $ Monad.mapM_ (delete ht) dels
+        let model = foldl' (flip remove) (modelFromList kvs) dels
+
+        visitedRef <- run $ newIORef []
+        run $ mapM_ (\kv -> modifyIORef visitedRef (kv :)) ht
+        visited <- reverse <$> run (readIORef visitedRef)
+        assertEq "mapM_ visits each mapping once" model (sort visited)
+
+        folded <- reverse <$> run (foldM (\acc kv -> return (kv : acc)) [] ht)
+        assertEq "foldM visits mappings in mapM_'s order" visited folded
+
+        valueSum <- run $ foldM (\acc (_, v) -> return $! acc + toInteger v)
+                             (0 :: Integer) ht
+        assertEq "foldM sum of values" (sum $ map (toInteger . snd) model)
+                 valueSum
+
+        seed <- run $ foldM (\acc _ -> return (acc + 1)) (42 :: Int) ht
+        assertEq "foldM count from 42" (42 + length model) seed
 
 
 ------------------------------------------------------------------------------
