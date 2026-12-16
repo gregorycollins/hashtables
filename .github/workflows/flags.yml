@@ -33,17 +33,29 @@ jobs:
     steps:
       - name: Install GHC and cabal
         run: |
-          mkdir -p "$HOME/.ghcup/bin"
-          curl -sL https://downloads.haskell.org/ghcup/0.1.50.1/x86_64-linux-ghcup-0.1.50.1 > "$HOME/.ghcup/bin/ghcup"
-          chmod a+x "$HOME/.ghcup/bin/ghcup"
-          "$HOME/.ghcup/bin/ghcup" install ghc "$GHC_VERSION" --set || (cat "$HOME"/.ghcup/logs/*.* && false)
-          "$HOME/.ghcup/bin/ghcup" install cabal "$CABAL_VERSION" --set || (cat "$HOME"/.ghcup/logs/*.* && false)
-          echo "$HOME/.ghcup/bin" >> "$GITHUB_PATH"
+          # The runner image has its own ghcup in ~/.ghcup, owned by another
+          # user, so install a pinned ghcup and its tools in a directory of
+          # our own (ghcup uses $GHCUP_INSTALL_BASE_PREFIX/.ghcup).
+          GHCUP_INSTALL_BASE_PREFIX="$RUNNER_TEMP/ghcup"
+          export GHCUP_INSTALL_BASE_PREFIX
+          echo "GHCUP_INSTALL_BASE_PREFIX=$GHCUP_INSTALL_BASE_PREFIX" >> "$GITHUB_ENV"
+          GHCUP_DIR="$GHCUP_INSTALL_BASE_PREFIX/.ghcup"
+          mkdir -p "$GHCUP_DIR/bin"
+          curl -sSfL https://downloads.haskell.org/ghcup/0.1.50.1/x86_64-linux-ghcup-0.1.50.1 > "$GHCUP_DIR/bin/ghcup"
+          chmod a+x "$GHCUP_DIR/bin/ghcup"
+          "$GHCUP_DIR/bin/ghcup" install ghc "$GHC_VERSION" --set || (cat "$GHCUP_DIR"/logs/*.* && false)
+          "$GHCUP_DIR/bin/ghcup" install cabal "$CABAL_VERSION" --set || (cat "$GHCUP_DIR"/logs/*.* && false)
+          echo "$GHCUP_DIR/bin" >> "$GITHUB_PATH"
           # Keep the store at ~/.cabal/store (cached below) rather than in
           # the XDG directories newer cabal versions use by default.
           echo "CABAL_DIR=$HOME/.cabal" >> "$GITHUB_ENV"
       - name: Check out
         uses: actions/checkout@v7
+      - name: Show versions
+        run: |
+          command -v ghc cabal
+          ghc --version
+          cabal --version
       - name: Update package index
         run: cabal update
       - name: Restore cabal store
