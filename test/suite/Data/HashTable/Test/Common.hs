@@ -8,6 +8,7 @@ module Data.HashTable.Test.Common
   , dummyTable
   , forceType
   , tests
+  , basicOnlyTests
   ) where
 
 ------------------------------------------------------------------------------
@@ -34,7 +35,9 @@ import           Test.QuickCheck.Monadic              (PropertyM, assert,
                                                        forAllM, monadicIO, pre,
                                                        run)
 ------------------------------------------------------------------------------
+import           Control.Monad.ST                     (stToIO)
 import qualified Data.HashTable.Class                 as C
+import qualified Data.HashTable.ST.Basic              as Basic
 import           Data.HashTable.Internal.Utils        (unsafeIOToST)
 import           Data.HashTable.IO
 
@@ -525,6 +528,78 @@ testFromListWithSizeHint prefix dummyArg =
         let model' = foldl' (flip remove) (sort (model ++ extra)) dels
         assertMatchesModel (what ++ ", after more inserts and deletes")
                            ht model'
+
+
+------------------------------------------------------------------------------
+-- | Tests of functions only the basic hash table exports.
+basicOnlyTests :: TestTree
+basicOnlyTests = testGroup "basic-only" [testBasicSize]
+
+
+-- | An operation that changes, or may change, the number of mappings.
+data SizeOp = SInsert Int Int
+            | SDelete Int
+            | SMutate Int MutateOp
+            deriving Show
+
+
+-- | Keys come from a small range so that inserts often replace a mapping and
+-- deletes often find one; there are enough operations to grow the table
+-- several times and to fill it with deleted slots, which forces rehashes.
+sizeOpsGen :: QC.Gen ([(Int, Int)], [SizeOp])
+sizeOpsGen = do
+    seed <- listOf ((,) <$> key <*> arbitrary)
+    n    <- choose (0, 2000)
+    ops  <- vectorOf n op
+    return (seed, ops)
+  where
+    key = choose (0, 500)
+    op  = frequency
+            [ (4, SInsert <$> key <*> arbitrary)
+            , (3, SDelete <$> key)
+            , (2, SMutate <$> key <*> elements [ MDelete, MSet 0, MAdd 1
+                                                , MKeep ])
+            ]
+
+
+------------------------------------------------------------------------------
+-- | 'Data.HashTable.ST.Basic.size' is the number of mappings in the table:
+-- after 'fromList' (with repeated keys) and after every insert, delete and
+-- mutate, it must equal the length of a list model.
+testBasicSize :: TestTree
+testBasicSize = testProperty "basic/size" $
+                monadicIO $ forAllM sizeOpsGen prop
+  where
+    prop :: ([(Int, Int)], [SizeOp]) -> PropertyM IO ()
+    prop input@(seed, ops) = do
+        announceQ "basic/size" input
+        ht <- run (fromList seed :: IO (BasicHashTable Int Int))
+        let model0 = modelFromList seed
+        checkSize ht "after fromList" model0
+        model <- Monad.foldM (step ht) model0 (zip [0 :: Int ..] ops)
+        l <- sort <$> run (toList ht)
+        assertEq "toList after operations" model l
+
+    checkSize ht what model = do
+        n <- run $ stToIO $ Basic.size ht
+        assertEq ("size " ++ what) (length model) n
+
+    step ht model (i, op) = do
+        model' <- case op of
+            SInsert k v -> do
+                run $ insert ht k v
+                return $! modelInsert k v model
+            SDelete k -> do
+                run $ delete ht k
+                return $! remove k model
+            SMutate k mop -> do
+                run $ mutate ht k (\mv -> (applyMutateOp mop mv, ()))
+                let old = snd <$> find ((== k) . fst) model
+                return $! case applyMutateOp mop old of
+                            Nothing -> remove k model
+                            Just x  -> modelInsert k x model
+        checkSize ht ("after op " ++ show i ++ " (" ++ show op ++ ")") model'
+        return model'
 
 
 ------------------------------------------------------------------------------

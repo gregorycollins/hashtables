@@ -29,4 +29,4 @@ main = defaultMain $ testGroup "All" tests
     cuckooTests = Common.tests "cuckoo" dummyCuckooTable
     linearTests = Common.tests "linear" dummyLinearTable
 
-    tests = [basicTests, linearTests, cuckooTests]
+    tests = [basicTests, linearTests, cuckooTests, Common.basicOnlyTests]
