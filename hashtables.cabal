@@ -202,7 +202,6 @@ Library
     cpp-options: -DNO_C_SEARCH -DPORTABLE
 
   if !flag(portable) && flag(unsafe-tricks) && impl(ghc)
-    build-depends: ghc-prim
     cpp-options: -DUNSAFETRICKS
 
   if flag(debug)
@@ -217,11 +216,12 @@ Library
     if impl(ghc < 7.4.1)
      ghc-prof-options: -auto-all
 
-  if impl(ghc >= 6.12.0)
+  if impl(ghc >= 9.4)
     ghc-options: -Wall -fwarn-tabs -funbox-strict-fields
-                 -fno-warn-unused-do-bind
+                 -fno-warn-unused-do-bind -Wunused-packages
   else
     ghc-options: -Wall -fwarn-tabs -funbox-strict-fields
+                 -fno-warn-unused-do-bind
 
 test-suite testsuite
   Default-Language: Haskell2010
@@ -263,7 +263,6 @@ test-suite testsuite
 
   if !flag(portable) && flag(unsafe-tricks) && impl(ghc)
     cpp-options: -DUNSAFETRICKS
-    build-depends: ghc-prim
 
   if flag(debug)
     cpp-options: -DDEBUG
