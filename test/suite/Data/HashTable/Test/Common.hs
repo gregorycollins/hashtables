@@ -29,6 +29,7 @@ import           System.Timeout
 import           Test.Tasty
 import           Test.Tasty.HUnit                     hiding (assert)
 import           Test.Tasty.QuickCheck
+import qualified Test.QuickCheck                      as QC
 import           Test.QuickCheck.Monadic              (PropertyM, assert,
                                                        forAllM, monadicIO, pre,
                                                        run)
@@ -106,6 +107,9 @@ tests prefix dummyArg = testGroup prefix $ map f ts
          , SomeTest testForwardSearch3
          , SomeTest testMutate
          , SomeTest testMutateGrow
+         , SomeTest testMutateIO
+         , SomeTest testLookupIndex
+         , SomeTest testNextByIndexWalk
          ]
 
 
@@ -340,6 +344,82 @@ testMutateGrow prefix dummyArg = testCase (prefix ++ "/mutateGrow") go
     mutIns tbl i = mutate tbl i (const (Just i, ()))
 
 ------------------------------------------------------------------------------
+-- | What a 'mutateIO' callback does with the value it is given.
+data MutateOp = MDelete      -- ^ remove the mapping
+              | MSet Int     -- ^ insert or replace the value
+              | MAdd Int     -- ^ add to an existing value, leave absent keys
+              | MKeep        -- ^ leave the mapping as it is
+              deriving Show
+
+
+applyMutateOp :: MutateOp -> Maybe Int -> Maybe Int
+applyMutateOp MDelete  _  = Nothing
+applyMutateOp (MSet v) _  = Just v
+applyMutateOp (MAdd n) mv = fmap (+ n) mv
+applyMutateOp MKeep    mv = mv
+
+
+-- | Keys come from a small range so that operations often hit existing
+-- mappings; there are enough of them that inserts make the tables grow.
+mutateIOGen :: QC.Gen ([(Int, Int)], [(Int, MutateOp)])
+mutateIOGen = do
+    seed <- dedupe <$> listOf ((,) <$> key <*> arbitrary)
+    n    <- choose (0, 1000)
+    ops  <- vectorOf n ((,) <$> key <*> op)
+    return (seed, ops)
+  where
+    key = choose (0, 300)
+    op  = frequency [ (2, return MDelete)
+                    , (4, MSet <$> arbitrary)
+                    , (2, MAdd <$> arbitrary)
+                    , (1, return MKeep)
+                    ]
+
+
+------------------------------------------------------------------------------
+-- | Runs random 'mutateIO' operations against a table and a sorted
+-- association-list model. For each operation, the callback must be run
+-- exactly once and see the current value, its result must be returned, and
+-- the table must hold the value the callback chose. At the end the whole
+-- table must match the model.
+testMutateIO :: HashTest
+testMutateIO prefix dummyArg =
+    testProperty (prefix ++ "/mutateIO") $
+                 monadicIO $ forAllM mutateIOGen prop
+
+  where
+    prop :: ([(Int, Int)], [(Int, MutateOp)]) -> PropertyM IO ()
+    prop input@(seed, ops) = do
+        announceQ "mutateIO" input
+        ht <- run $ fromList seed
+        forceType dummyArg ht
+        model <- Monad.foldM (step ht) (sort seed) (zip [0 :: Int ..] ops)
+        l <- run $ toList ht
+        assertEq "toList after mutations" model (sort l)
+
+    step ht model (i, (k, op)) = do
+        calls <- run $ newIORef (0 :: Int)
+        let old = snd <$> find ((== k) . fst) model
+            new' = applyMutateOp op old
+            callback mv = do
+                modifyIORef calls (+ 1)
+                return (applyMutateOp op mv, (i, mv))
+        r <- run $ mutateIO ht k callback
+        n <- run $ readIORef calls
+        let what = "op " ++ show i ++ " (" ++ show op ++ " on key "
+                   ++ show k ++ ")"
+        assertEq (what ++ ": callback calls") 1 n
+        assertEq (what ++ ": returned result, value seen by callback")
+                 (i, old) r
+        v <- run $ lookup ht k
+        assertEq (what ++ ": lookup afterwards") new' v
+        return $! case new' of
+                    Nothing -> remove k model
+                    Just x  -> insertBy (\a b -> compare (fst a) (fst b))
+                                        (k, x) (remove k model)
+
+
+------------------------------------------------------------------------------
 data Action = Lookup Int
             | Insert Int
             | Delete Int
@@ -493,6 +573,101 @@ testNastyFullLookup prefix dummyArg = testCase (prefix ++ "/nastyFullLookup") go
       , Insert 46
       , Lookup 66
       ]
+
+
+------------------------------------------------------------------------------
+-- | Generates a key-value list with unique keys, and a subset of those keys
+-- to delete after inserting. Sizes go well past the default table size so
+-- that the tables grow (and, for the linear table, split buckets) and leave
+-- deleted slots behind.
+indexTestGen :: QC.Gen ([(Int, Int)], [Int])
+indexTestGen = do
+    n    <- choose (0, 1500)
+    kvs  <- dedupe <$> vectorOf n ((,) <$> choose (minBound, maxBound)
+                                       <*> arbitrary)
+    dels <- sublistOf (map fst kvs)
+    return (kvs, dels)
+
+
+------------------------------------------------------------------------------
+-- | Builds a table by inserting the given list and then deleting the given
+-- keys. Returns the table and the sorted list of mappings left in it.
+buildIndexTestTable :: C.HashTable h =>
+                       FixedTableType h
+                    -> ([(Int, Int)], [Int])
+                    -> PropertyM IO (IOHashTable h Int Int, [(Int, Int)])
+buildIndexTestTable dummyArg (kvs, dels) = do
+    ht <- run new
+    forceType dummyArg ht
+    run $ Monad.mapM_ (uncurry $ insert ht) kvs
+    run $ Monad.mapM_ (delete ht) dels
+    let live = foldl' (flip remove) (sort kvs) dels
+    return (ht, live)
+
+
+------------------------------------------------------------------------------
+-- | For every key in the table, 'lookupIndex' returns an index at which
+-- 'nextByIndex' finds that exact mapping. Deleted keys have no index.
+testLookupIndex :: HashTest
+testLookupIndex prefix dummyArg =
+    testProperty (prefix ++ "/lookupIndex") $
+                 monadicIO $ forAllM indexTestGen prop
+
+  where
+    prop input@(_, dels) = do
+        announceQ "lookupIndex" input
+        (ht, live) <- buildIndexTestTable dummyArg input
+
+        Monad.forM_ live $ \(k, v) -> do
+            mbIx <- run $ lookupIndex ht k
+            case mbIx of
+              Nothing -> fail $ "lookupIndex " ++ show k ++ ": got Nothing"
+              Just ix -> do
+                  r <- run $ nextByIndex ht ix
+                  assertEq ("nextByIndex (lookupIndex " ++ show k ++ ")")
+                           (Just (ix, k, v)) r
+
+        Monad.forM_ dels $ \k -> do
+            mbIx <- run $ lookupIndex ht k
+            assertEq ("lookupIndex of deleted key " ++ show k) Nothing mbIx
+
+
+------------------------------------------------------------------------------
+-- | Starting at index 0 and repeatedly calling 'nextByIndex' with the
+-- previous index plus one visits every mapping exactly once, in strictly
+-- increasing index order, and agrees with 'lookupIndex' along the way.
+testNextByIndexWalk :: HashTest
+testNextByIndexWalk prefix dummyArg =
+    testProperty (prefix ++ "/nextByIndexWalk") $
+                 monadicIO $ forAllM indexTestGen prop
+
+  where
+    prop input = do
+        announceQ "nextByIndexWalk" input
+        (ht, live) <- buildIndexTestTable dummyArg input
+
+        visited <- sort <$> walk ht (length live) Nothing 0 []
+        when (visited /= live) $
+            fail $ "nextByIndex walk: missed " ++ show (live \\ visited)
+                   ++ ", unexpected " ++ show (visited \\ live)
+
+    -- 'budget' bounds the walk so that a bug cannot make it loop forever.
+    walk ht !budget lastIx !i acc = do
+        r <- run $ nextByIndex ht i
+        case r of
+          Nothing -> return acc
+          Just (ix, k, v) -> do
+              when (budget <= 0) $
+                  fail $ "nextByIndex returned more mappings than the "
+                         ++ "table holds, at index " ++ show ix
+              when (ix < i) $
+                  fail $ "nextByIndex " ++ show i ++ " returned smaller index "
+                         ++ show ix
+              when (maybe False (ix <=) lastIx) $
+                  fail $ "index " ++ show ix ++ " visited twice"
+              mbIx <- run $ lookupIndex ht k
+              assertEq ("lookupIndex " ++ show k) (Just ix) mbIx
+              walk ht (budget - 1 :: Int) (Just ix) (ix + 1) ((k, v) : acc)
 
 
 ------------------------------------------------------------------------------
