@@ -15,6 +15,10 @@ A hash table using the cuckoo strategy. (See
   * don't care that a table resize might pause for a long time to rehash all
     of the key-value mappings.
 
+  * can rely on your keys' hashes: at most 64 keys (two cache lines' worth)
+    with exactly the same hash can be stored. Inserting more calls 'error',
+    and the table's contents are unspecified afterwards.
+
 
 /Details:/
 
@@ -714,27 +718,38 @@ grow :: (Eq k, Hashable k) =>
      -> k
      -> v
      -> ST s (HashTable_ s k v)
-grow (HashTable sz _ hashes keys values _) k0 v0 = do
-    newHt <- grow' $! bumpSize bumpFactor sz
-
-    mbR <- updateOrFail newHt k0 v0
-    maybe (return newHt)
-          (\_ -> grow' $ bumpSize bumpFactor $ _size newHt)
-          mbR
+grow (HashTable sz _ hashes keys values _) k0 v0 =
+    attempt maxGrowAttempts $! bumpSize bumpFactor sz
 
   where
-    grow' newSz = do
-        debug $ "growing table, oldsz = " ++ show sz ++
-                ", newsz=" ++ show newSz
-        newHt <- newSizedReal newSz
-        rehash newSz newHt
+    -- A new table is only used if every mapping in the old table, and the
+    -- mapping (k0, v0) that could not be placed, all fit in it. Otherwise try
+    -- a bigger one. Growing does not help keys that share both hash codes
+    -- (at most two cache lines' worth fit), so give up after a few attempts
+    -- rather than growing until memory runs out.
+    attempt !n !newSz
+      | n <= 0    = error $ "Data.HashTable.ST.Cuckoo: cannot place a key "
+                            ++ "even after growing the table; more than "
+                            ++ show (2 * numElemsInCacheLine)
+                            ++ " keys have the same hash, or the Hashable "
+                            ++ "instance is very poor"
+      | otherwise = do
+            debug $ "growing table, oldsz = " ++ show sz ++
+                    ", newsz=" ++ show newSz
+            newHt <- newSizedReal newSz
+            ok <- rehash newHt
+            ok' <- if ok
+                     then isNothing <$> updateOrFail newHt k0 v0
+                     else return False
+            if ok'
+              then return newHt
+              else attempt (n - 1) $! bumpSize bumpFactor newSz
 
-
-    rehash !newSz !newHt = go 0
+    rehash !newHt = go 0
       where
         totSz = numElemsInCacheLine * sz
 
-        go !i | i >= totSz = return newHt
+        go !i | i >= totSz = return True
               | otherwise  = do
             h <- U.readArray hashes i
             if (h /= emptyMarker)
@@ -744,9 +759,16 @@ grow (HashTable sz _ hashes keys values _) k0 v0 = do
 
                 mbR <- updateOrFail newHt k v
                 maybe (go $ i + 1)
-                      (\_ -> grow' $ bumpSize bumpFactor newSz)
+                      (\_ -> return False)
                       mbR
               else go $ i + 1
+
+
+------------------------------------------------------------------------------
+-- | How many times 'grow' tries a bigger table before giving up. Each attempt
+-- is about 1.37 times the size of the last.
+maxGrowAttempts :: Int
+maxGrowAttempts = 6
 
 
 ------------------------------------------------------------------------------
