@@ -60,15 +60,20 @@ emptyRecord = unsafeCoerce EmptyElement
 {-# NOINLINE deletedRecord #-}
 deletedRecord = unsafeCoerce DeletedElement
 
+-- Both sides are evaluated before their pointers are compared. Optimised
+-- code makes 'emptyRecord' and 'deletedRecord' the static constructor
+-- closures, so the comparison works either way. In code run by the GHCi
+-- bytecode interpreter they are lazy top-level values, and an evaluated and
+-- an unevaluated reference to the same one are different pointers. Without
+-- the forcing, 'keyIsEmpty emptyRecord' is False there, and the linear hash
+-- table then reads the empty marker as a bucket and crashes.
 {-# INLINE keyIsEmpty #-}
-keyIsEmpty a = isTrue# (x# ==# 1#)
-  where
-    !x# = reallyUnsafePtrEquality# a emptyRecord
+keyIsEmpty !a = case emptyRecord of
+                  !e -> isTrue# (reallyUnsafePtrEquality# a e ==# 1#)
 
 {-# INLINE keyIsDeleted #-}
-keyIsDeleted a = isTrue# (x# ==# 1#)
-  where
-    !x# = reallyUnsafePtrEquality# a deletedRecord
+keyIsDeleted !a = case deletedRecord of
+                    !d -> isTrue# (reallyUnsafePtrEquality# a d ==# 1#)
 
 {-# INLINE toKey #-}
 toKey = unsafeCoerce
