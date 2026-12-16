@@ -113,6 +113,7 @@ tests prefix dummyArg = testGroup prefix $ map f ts
          , SomeTest testMutateIO
          , SomeTest testNewSized
          , SomeTest testFromListWithSizeHint
+         , SomeTest testComputeOverhead
          , SomeTest testLookupIndex
          , SomeTest testNextByIndexWalk
          ]
@@ -528,6 +529,48 @@ testFromListWithSizeHint prefix dummyArg =
         let model' = foldl' (flip remove) (sort (model ++ extra)) dels
         assertMatchesModel (what ++ ", after more inserts and deletes")
                            ht model'
+
+
+------------------------------------------------------------------------------
+-- | 'computeOverhead' gives a finite, positive number of words per mapping
+-- for a non-empty table, whatever its size hint, growth and deletions. An
+-- empty table has no mappings to share the overhead, so the result may be
+-- infinite, but it must not be NaN or negative. The call must not change
+-- the table.
+testComputeOverhead :: HashTest
+testComputeOverhead prefix dummyArg =
+    testProperty (prefix ++ "/computeOverhead") $
+                 monadicIO $ forAllM gen prop
+
+  where
+    -- Sometimes delete every key, to get tables that are empty but have
+    -- been used.
+    gen = do
+        (hint, kvs, dels) <- sizedTableGen
+        deleteAll <- frequency [(1, return True), (4, return False)]
+        return (hint, kvs, if deleteAll then nub (map fst kvs) else dels)
+
+    prop input@(hint, kvs, dels) = do
+        announceQ "computeOverhead" input
+        ht <- run $ newSized hint
+        forceType dummyArg ht
+        checkOverhead ht "new table" []
+
+        run $ Monad.mapM_ (uncurry $ insert ht) kvs
+        let model = modelFromList kvs
+        checkOverhead ht "after inserts" model
+
+        run $ Monad.mapM_ (delete ht) dels
+        checkOverhead ht "after deletes" (foldl' (flip remove) model dels)
+
+    checkOverhead ht what model = do
+        o <- run $ computeOverhead ht
+        let ok | null model = not (isNaN o) && o > 0
+               | otherwise  = not (isNaN o || isInfinite o) && o > 0
+        when (not ok) $
+            fail $ "computeOverhead " ++ what ++ " with " ++ show (length model)
+                   ++ " mappings: " ++ show o
+        assertMatchesModel ("computeOverhead " ++ what) ht model
 
 
 ------------------------------------------------------------------------------
