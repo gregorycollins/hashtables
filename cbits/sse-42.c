@@ -48,9 +48,14 @@ static inline __m128i fill(small_hash_t v) {
 
 #define _MODE (SIDD_UWORD_OPS | SIDD_CMP_EQUAL_EACH)
 
+/* Compares all eight 16-bit words of a and b. This must use the
+   explicit-length _mm_cmpestrm: the implicit-length _mm_cmpistrm treats a
+   zero word as the end of the string, and zero is the empty-slot marker, so
+   after an empty slot (e.g. left by a delete) no later hash in the same
+   eight words could be found. */
 static inline __m128i cmp_mask(__m128i a, __m128i b) {
     const int mode = SIDD_UWORD_OPS | SIDD_CMP_EQUAL_EACH | SIDD_BIT_MASK;
-    return _mm_cmpistrm(a, b, mode);
+    return _mm_cmpestrm(a, 8, b, 8, mode);
 }
 
 static inline int32_t line_result(uint32_t m, int start) {
