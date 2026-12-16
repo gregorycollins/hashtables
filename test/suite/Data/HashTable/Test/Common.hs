@@ -36,6 +36,7 @@ import           Test.QuickCheck.Monadic              (PropertyM, assert,
                                                        run)
 ------------------------------------------------------------------------------
 import           Control.Monad.ST                     (stToIO)
+import           Data.Hashable                        (Hashable (..))
 import qualified Data.HashTable.Class                 as C
 import qualified Data.HashTable.ST.Basic              as Basic
 import           Data.HashTable.Internal.Utils        (unsafeIOToST)
@@ -114,6 +115,7 @@ tests prefix dummyArg = testGroup prefix $ map f ts
          , SomeTest testNewSized
          , SomeTest testFromListWithSizeHint
          , SomeTest testComputeOverhead
+         , SomeTest testHashCollisions
          , SomeTest testLookupIndex
          , SomeTest testNextByIndexWalk
          ]
@@ -452,15 +454,16 @@ sizedTableGen = do
 
 -- | What a table holds after inserting a list in order: sorted, with the last
 -- value inserted for each key.
-modelFromList :: [(Int, Int)] -> [(Int, Int)]
+modelFromList :: Ord k => [(k, v)] -> [(k, v)]
 modelFromList = foldl' (\m (k, v) -> modelInsert k v m) []
 
 
 ------------------------------------------------------------------------------
 -- | Checks a table against a sorted model: 'toList' must give exactly the
 -- model, and 'lookup' must find every model mapping.
-assertMatchesModel :: C.HashTable h =>
-                      String -> IOHashTable h Int Int -> [(Int, Int)]
+assertMatchesModel :: ( C.HashTable h, Hashable k, Ord k, Show k
+                      , Ord v, Show v ) =>
+                      String -> IOHashTable h k v -> [(k, v)]
                    -> PropertyM IO ()
 assertMatchesModel what ht model = do
     l <- sort <$> run (toList ht)
@@ -570,6 +573,95 @@ testComputeOverhead prefix dummyArg =
             fail $ "computeOverhead " ++ what ++ " with " ++ show (length model)
                    ++ " mappings: " ++ show o
         assertMatchesModel ("computeOverhead " ++ what) ht model
+
+
+------------------------------------------------------------------------------
+-- | A key whose hash depends only on 'colHash', so that keys with different
+-- 'colId's can be made to collide. Equality compares both fields.
+data Collider = Collider { colHash :: !Int, colId :: !Int }
+              deriving (Eq, Ord, Show)
+
+instance Hashable Collider where
+    hashWithSalt s = hashWithSalt s . colHash
+
+
+-- | How a key id is turned into the value its hash is computed from.
+data HashScheme
+    = Groups Int     -- ^ ids in groups of this size share their whole hash
+    | LowBits Int    -- ^ every hash has the same low 16 bits (this value),
+                     --   so the 16-bit hash codes the basic and cuckoo
+                     --   tables store are all equal, and the linear table
+                     --   puts every key in one bucket
+    | Distinct       -- ^ no deliberate collisions
+    deriving Show
+
+
+collider :: HashScheme -> Int -> Collider
+collider (Groups g)  i = Collider (i `div` g) i
+collider (LowBits c) i = Collider (i * 65536 + c) i
+collider Distinct    i = Collider i i
+
+
+hashSchemeGen :: QC.Gen HashScheme
+hashSchemeGen = frequency
+    [ (2, Groups <$> choose (2, 8))
+      -- Two cache lines of the cuckoo table hold 64 hash codes, so this is
+      -- the most keys with one hash it can store.
+    , (2, Groups <$> choose (24, 64))
+    , (3, LowBits <$> elements [0, 1, 2, 65535])
+    , (1, return Distinct)
+    ]
+
+
+------------------------------------------------------------------------------
+-- | Tables give the right answers when keys' hashes collide: in whole, or
+-- in the low bits the tables use for their stored hash codes and bucket
+-- indices. Random inserts, deletes and mutates are checked against a list
+-- model, as are lookups of absent keys that collide with present ones. A
+-- table that hangs or grows without bound fails rather than stalling the
+-- test suite.
+testHashCollisions :: HashTest
+testHashCollisions prefix dummyArg =
+    testProperty (prefix ++ "/hashCollisions") $
+                 within 30000000 $
+                 monadicIO $ forAllM gen prop
+
+  where
+    gen = (,) <$> hashSchemeGen <*> sizeOpsGen
+
+    prop input@(scheme, (seed, ops)) = do
+        announceQ "hashCollisions" input
+        let key  = collider scheme
+            kvs  = [ (key i, v) | (i, v) <- seed ]
+        ht <- run $ fromList kvs
+        forceType dummyArg ht
+        let model0 = modelFromList kvs
+        assertMatchesModel (show scheme ++ " after fromList") ht model0
+
+        model <- Monad.foldM (step key ht) model0 ops
+        assertMatchesModel (show scheme ++ " after operations") ht model
+
+        -- Ids past the generated key range: absent, but colliding with
+        -- present keys under every scheme but Distinct.
+        Monad.forM_ [501 .. 520] $ \i -> do
+            r <- run $ lookup ht (key i)
+            assertEq (show scheme ++ ": lookup absent " ++ show (key i))
+                     Nothing r
+
+    step key ht model op = case op of
+        SInsert i v -> do
+            run $ insert ht (key i) v
+            return $! modelInsert (key i) v model
+        SDelete i -> do
+            run $ delete ht (key i)
+            return $! remove (key i) model
+        SMutate i mop -> do
+            let k = key i
+            run $ mutate ht k (\mv -> (applyMutateOp mop mv, ()))
+            let old = snd <$> find ((== k) . fst) model
+            return $! case applyMutateOp mop old of
+                        Nothing -> remove k model
+                        Just x  -> modelInsert k x model
 
 
 ------------------------------------------------------------------------------
