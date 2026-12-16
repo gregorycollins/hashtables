@@ -1,9 +1,6 @@
-#include "defs.h"
-
-#include <smmintrin.h>
-#include <stdio.h>
-
-extern __m128i fill(small_hash_t v);
+/* fill() is static in sse-42.c, so include it here rather than linking
+   against it; the Makefile does not compile sse-42.c separately. */
+#include "sse-42.c"
 
 static void check_fill(small_hash_t v) {
     int i;
@@ -29,7 +26,7 @@ static void check_fill(small_hash_t v) {
 #undef F
 }
 
-void check_impl_specific(int* num_tests, int* num_errors) {
+void check_impl_specific(void) {
     check_fill(0);
     check_fill((small_hash_t) (-1));
     check_fill((small_hash_t) (-5));

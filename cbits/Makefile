@@ -6,7 +6,7 @@ check: default.c common.c check.c sse-42.c
 
 	@echo
 	@echo "Testing SSE 4.2 version..."
-	@gcc -o check -O3 -msse4.2 sse-42.c common.c check.c sse-42-check.c
+	@gcc -o check -O3 -msse4.2 common.c check.c sse-42-check.c
 	@./check
 	@rm check
 

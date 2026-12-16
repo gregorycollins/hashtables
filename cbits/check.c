@@ -22,6 +22,15 @@ static small_hash_t t_mixed[32] =
       7,7,7,7,1,7,7,7,
       7,7,7,7,3,7,7,9 };
 
+/* Zero is the empty-slot marker. Values after an empty slot in the same
+   eight entries must still be found (the SSE 4.2 search once missed them).
+   Aligned for the SSE version's 16-byte loads. */
+static small_hash_t t_holes[32] __attribute__((aligned(64))) =
+    { 0,5,0,0,6,0,0,7,
+      5,0,6,0,0,0,0,8,
+      0,0,0,0,0,0,0,9,
+      0,7,0,5,0,0,0,0 };
+
 static int num_tests = 0;
 static int num_errors = 0;
 
@@ -133,6 +142,17 @@ void check_line_search(void) {
     CHECK(line_search(t_mixed, 0, 8), -1, "ls-m-fail-1");
 
     CHECK(line_search(t_mixed, 16, 1), 20, "ls-m-ok-5");
+
+    CHECK(line_search(t_holes,  0, 5),  1, "ls-h-ok-1");
+    CHECK(line_search(t_holes,  0, 6),  4, "ls-h-ok-2");
+    CHECK(line_search(t_holes,  0, 7),  7, "ls-h-ok-3");
+    CHECK(line_search(t_holes,  0, 8), 15, "ls-h-ok-4");
+    CHECK(line_search(t_holes,  0, 9), 23, "ls-h-ok-5");
+    CHECK(line_search(t_holes,  2, 5),  8, "ls-h-ok-6");
+    CHECK(line_search(t_holes, 16, 5), 27, "ls-h-ok-7");
+    CHECK(line_search(t_holes,  0, 0),  0, "ls-h-ok-8");
+    CHECK(line_search(t_holes,  1, 0),  2, "ls-h-ok-9");
+    CHECK(line_search(t_holes,  0, 4), -1, "ls-h-fail-1");
 }
 
 void check_line_search_2(void) {
@@ -149,6 +169,12 @@ void check_line_search_2(void) {
     CHECK(line_search_2(t_mixed, 0, 8, 4), -1, "ls2-m-fail-1");
 
     CHECK(line_search_2(t_mixed, 16, 3, 1), 20, "ls2-m-ok-5");
+
+    CHECK(line_search_2(t_holes,  0, 7, 6),  4, "ls2-h-ok-1");
+    CHECK(line_search_2(t_holes,  5, 8, 7),  7, "ls2-h-ok-2");
+    CHECK(line_search_2(t_holes,  8, 9, 8), 15, "ls2-h-ok-3");
+    CHECK(line_search_2(t_holes, 16, 9, 4), 23, "ls2-h-ok-4");
+    CHECK(line_search_2(t_holes,  0, 4, 3), -1, "ls2-h-fail-1");
 }
 
 void check_line_search_3(void) {
@@ -165,6 +191,11 @@ void check_line_search_3(void) {
     CHECK(line_search_3(t_mixed, 0, 8, 4, 6), -1, "ls2-m-fail-1");
 
     CHECK(line_search_3(t_mixed, 16, 3, 1, 6), 20, "ls2-m-ok-5");
+
+    CHECK(line_search_3(t_holes,  0, 9, 8, 7),  7, "ls3-h-ok-1");
+    CHECK(line_search_3(t_holes,  8, 9, 8, 4), 15, "ls3-h-ok-2");
+    CHECK(line_search_3(t_holes, 24, 3, 5, 4), 27, "ls3-h-ok-3");
+    CHECK(line_search_3(t_holes,  0, 4, 3, 2), -1, "ls3-h-fail-1");
 }
 
 
