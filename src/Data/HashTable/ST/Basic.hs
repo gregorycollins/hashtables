@@ -417,7 +417,9 @@ computeOverhead htRef = readRef htRef >>= work
     work (HashTable sz' loadRef _ _ _) = do
         !ld <- readLoad loadRef
         let k = fromIntegral ld / sz
-        return $ constOverhead/sz + (2 + 2*ws*(1-k)) / (k * ws)
+        return $ if ld == 0
+                   then 0
+                   else constOverhead/sz + (2 + 2*ws*(1-k)) / (k * ws)
       where
         ws = fromIntegral $! finiteBitSize (0::Int) `div` 8
         sz = fromIntegral sz'
