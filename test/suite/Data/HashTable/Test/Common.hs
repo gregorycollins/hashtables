@@ -108,6 +108,8 @@ tests prefix dummyArg = testGroup prefix $ map f ts
          , SomeTest testMutate
          , SomeTest testMutateGrow
          , SomeTest testMutateIO
+         , SomeTest testNewSized
+         , SomeTest testFromListWithSizeHint
          , SomeTest testLookupIndex
          , SomeTest testNextByIndexWalk
          ]
@@ -415,8 +417,114 @@ testMutateIO prefix dummyArg =
         assertEq (what ++ ": lookup afterwards") new' v
         return $! case new' of
                     Nothing -> remove k model
-                    Just x  -> insertBy (\a b -> compare (fst a) (fst b))
-                                        (k, x) (remove k model)
+                    Just x  -> modelInsert k x model
+
+
+------------------------------------------------------------------------------
+-- | A size hint for a list of the given length: zero, one, negative, much too
+-- small, about right, much too big, or very large.
+sizeHintGen :: Int -> QC.Gen Int
+sizeHintGen len = frequency
+    [ (1, return 0)
+    , (1, return 1)
+    , (1, choose (-100, -1))
+    , (2, choose (2, max 2 (len `div` 4)))
+    , (3, choose (max 0 (len - 5), len + 5))
+    , (2, choose (len, 4 * len + 16))
+    , (1, choose (10000, 100000))
+    ]
+
+
+-- | A list with repeated keys (later mappings win), a size hint for it, and
+-- some of its keys to delete.
+sizedTableGen :: QC.Gen (Int, [(Int, Int)], [Int])
+sizedTableGen = do
+    n    <- choose (0, 1500)
+    kvs  <- vectorOf n ((,) <$> choose (0, 2000) <*> arbitrary)
+    hint <- sizeHintGen n
+    dels <- sublistOf (nub $ map fst kvs)
+    return (hint, kvs, dels)
+
+
+-- | What a table holds after inserting a list in order: sorted, with the last
+-- value inserted for each key.
+modelFromList :: [(Int, Int)] -> [(Int, Int)]
+modelFromList = foldl' (\m (k, v) -> modelInsert k v m) []
+
+
+------------------------------------------------------------------------------
+-- | Checks a table against a sorted model: 'toList' must give exactly the
+-- model, and 'lookup' must find every model mapping.
+assertMatchesModel :: C.HashTable h =>
+                      String -> IOHashTable h Int Int -> [(Int, Int)]
+                   -> PropertyM IO ()
+assertMatchesModel what ht model = do
+    l <- sort <$> run (toList ht)
+    when (l /= model) $
+        fail $ what ++ ": missing " ++ show (model \\ l)
+               ++ ", unexpected " ++ show (l \\ model)
+    Monad.forM_ model $ \(k, v) -> do
+        r <- run $ lookup ht k
+        assertEq (what ++ ": lookup " ++ show k) (Just v) r
+
+
+------------------------------------------------------------------------------
+-- | A table made with 'newSized' works whatever the hint: inserting
+-- (including past the hint, and replacing values) and deleting give the same
+-- contents as a list model.
+testNewSized :: HashTest
+testNewSized prefix dummyArg =
+    testProperty (prefix ++ "/newSized") $
+                 monadicIO $ forAllM sizedTableGen prop
+
+  where
+    prop input@(hint, kvs, dels) = do
+        announceQ "newSized" input
+        ht <- run $ newSized hint
+        forceType dummyArg ht
+        assertMatchesModel ("newSized " ++ show hint ++ ", empty") ht []
+
+        run $ Monad.mapM_ (uncurry $ insert ht) kvs
+        let model = modelFromList kvs
+        assertMatchesModel ("newSized " ++ show hint ++ ", after inserts")
+                           ht model
+
+        run $ Monad.mapM_ (delete ht) dels
+        assertMatchesModel ("newSized " ++ show hint ++ ", after deletes")
+                           ht (foldl' (flip remove) model dels)
+
+
+------------------------------------------------------------------------------
+-- | 'fromListWithSizeHint' gives the same table as 'fromList', whatever the
+-- hint: the last value for each repeated key wins. The table must keep
+-- working when more mappings are inserted and some are deleted.
+testFromListWithSizeHint :: HashTest
+testFromListWithSizeHint prefix dummyArg =
+    testProperty (prefix ++ "/fromListWithSizeHint") $
+                 monadicIO $ forAllM sizedTableGen prop
+
+  where
+    prop input@(hint, kvs, dels) = do
+        announceQ "fromListWithSizeHint" input
+        ht <- run $ fromListWithSizeHint hint kvs
+        forceType dummyArg ht
+        let what  = "fromListWithSizeHint " ++ show hint
+            model = modelFromList kvs
+        assertMatchesModel what ht model
+
+        ht' <- run $ fromList kvs
+        forceType dummyArg ht'
+        l  <- sort <$> run (toList ht)
+        l' <- sort <$> run (toList ht')
+        assertEq (what ++ ": same contents as fromList") l' l
+
+        -- Keys 3000 and up are not in kvs, so these are all new.
+        let extra = [ (k, -k) | k <- [3000 .. 3000 + length kvs] ]
+        run $ Monad.mapM_ (uncurry $ insert ht) extra
+        run $ Monad.mapM_ (delete ht) dels
+        let model' = foldl' (flip remove) (sort (model ++ extra)) dels
+        assertMatchesModel (what ++ ", after more inserts and deletes")
+                           ht model'
 
 
 ------------------------------------------------------------------------------
@@ -688,6 +796,13 @@ dedupe l = go0 $ sort l
         if lx == x
           then go dl lastOne xs
           else go (dl . (lastOne:)) (x,v) xs
+
+
+------------------------------------------------------------------------------
+-- | Inserts into a sorted association list, replacing any mapping for the key.
+modelInsert :: Ord k => k -> v -> [(k, v)] -> [(k, v)]
+modelInsert k v m = insertBy (\a b -> compare (fst a) (fst b)) (k, v)
+                             (remove k m)
 
 
 ------------------------------------------------------------------------------
