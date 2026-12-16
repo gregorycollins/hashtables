@@ -93,8 +93,8 @@ Description:
   .
     * @sse42@, default /OFF/. If this flag is enabled, we use some SSE 4.2
       instructions (see <http://en.wikipedia.org/wiki/SSE4>, first available on
-      Intel Core 2 processors) to speed up cache-line searches for cuckoo
-      hashing.
+      Intel Nehalem (Core i7) processors) to speed up cache-line searches for
+      cuckoo hashing.
   .
     * @bounds-checking@, default /OFF/. If this flag is enabled, array accesses
       are bounds-checked.
