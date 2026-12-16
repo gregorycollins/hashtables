@@ -62,11 +62,11 @@ This package accepts a couple of different cabal flags:
     emptor. In particular, these techniques are incompatible with HPC code
     coverage reports.
 
-  * `sse41`, default /off/. If this flag is enabled, we use some SSE 4.1
+  * `sse42`, default /off/. If this flag is enabled, we use some SSE 4.2
     instructions (see
     [http://en.wikipedia.org/wiki/SSE4](http://en.wikipedia.org/wiki/SSE4),
-    first available on Intel Core 2 processors) to speed up cache-line searches
-    for cuckoo hashing.
+    first available on Intel Nehalem (Core i7) processors) to speed up
+    cache-line searches for cuckoo hashing.
 
   * `bounds-checking`, default /off/. If this flag is enabled, array accesses
     are bounds-checked.
@@ -76,4 +76,4 @@ This package accepts a couple of different cabal flags:
 
   * `portable`, default /off/. If this flag is enabled, we use only pure
     Haskell code and try not to use unportable GHC extensions. Turning this
-    flag on forces `unsafe-tricks` and `sse41` *OFF*.
+    flag on forces `unsafe-tricks` and `sse42` *OFF*.
