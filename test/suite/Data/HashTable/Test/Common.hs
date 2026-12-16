@@ -16,6 +16,7 @@ module Data.HashTable.Test.Common
 import           Control.Applicative                  (pure, (<$>))
 #endif
 import           Control.Applicative                  ((<|>))
+import           Control.Exception                    (ErrorCall (..), try)
 import           Control.Monad                        (foldM_, when)
 import qualified Control.Monad                        as Monad
 import           Data.IORef
@@ -116,6 +117,7 @@ tests prefix dummyArg = testGroup prefix $ map f ts
          , SomeTest testFromListWithSizeHint
          , SomeTest testComputeOverhead
          , SomeTest testHashCollisions
+         , SomeTest testHashOverflow
          , SomeTest testLookupIndex
          , SomeTest testNextByIndexWalk
          ]
@@ -662,6 +664,49 @@ testHashCollisions prefix dummyArg =
             return $! case applyMutateOp mop old of
                         Nothing -> remove k model
                         Just x  -> modelInsert k x model
+
+
+------------------------------------------------------------------------------
+-- | More keys with one hash than the cuckoo table can hold (64, two cache
+-- lines), mixed with ordinary keys. No table may silently lose a key: after
+-- every insert, every key inserted so far must be in the table. An insert
+-- may instead throw an 'ErrorCall', but only once more than 64 keys would
+-- share a hash; the table's contents are unspecified after that, so the
+-- test stops there.
+testHashOverflow :: HashTest
+testHashOverflow prefix dummyArg =
+    testProperty (prefix ++ "/hashOverflow") $
+                 within 30000000 $
+                 monadicIO $ forAllM gen prop
+
+  where
+    gen = do
+        n      <- choose (65, 72)
+        m      <- choose (0, 200)
+        order  <- shuffle $ [ Collider 0 i | i <- [1 .. n] ]
+                            ++ [ Collider j j | j <- [1000 .. 1000 + m] ]
+        return order
+
+    prop keys = do
+        announceQ "hashOverflow" keys
+        ht <- run new
+        forceType dummyArg ht
+        go ht [] (zip keys [0 :: Int ..])
+
+    go _ _ [] = return ()
+    go ht model ((k, v) : rest) = do
+        r <- run $ try (insert ht k v)
+        case r of
+          Left (ErrorCall msg) -> do
+              let sharing = 1 + length [ () | (k', _) <- model
+                                            , colHash k' == colHash k ]
+              when (sharing <= 64) $
+                  fail $ "insert " ++ show k ++ " threw with only "
+                         ++ show sharing ++ " keys sharing its hash: " ++ msg
+          Right () -> do
+              let model' = modelInsert k v model
+              assertMatchesModel ("after inserting " ++ show k) ht model'
+              go ht model' rest
 
 
 ------------------------------------------------------------------------------
