@@ -51,6 +51,12 @@ fromKey :: Key a -> a
 
 
 #ifdef UNSAFETRICKS
+#if __GLASGOW_HASKELL__ >= 900
+#define FORCE_KEY(x) !x
+#else
+#define FORCE_KEY(x) x
+#endif
+
 data TombStone = EmptyElement
                | DeletedElement
 
@@ -67,12 +73,18 @@ deletedRecord = unsafeCoerce DeletedElement
 -- an unevaluated reference to the same one are different pointers. Without
 -- the forcing, 'keyIsEmpty emptyRecord' is False there, and the linear hash
 -- table then reads the empty marker as a bucket and crashes.
+--
+-- The argument is only forced on GHC 9.0 and later. Before 9.0,
+-- 'unsafeCoerce' was a plain cast, and once the argument is known to be
+-- evaluated GHC 8 moves the 'fromKey' and the field reads that follow
+-- @keyIsEmpty x@ ahead of the test (GHC issue #16893). On the empty marker,
+-- which has no fields, that reads garbage and the compiled code segfaults.
 {-# INLINE keyIsEmpty #-}
-keyIsEmpty !a = case emptyRecord of
+keyIsEmpty FORCE_KEY(a) = case emptyRecord of
                   !e -> isTrue# (reallyUnsafePtrEquality# a e ==# 1#)
 
 {-# INLINE keyIsDeleted #-}
-keyIsDeleted !a = case deletedRecord of
+keyIsDeleted FORCE_KEY(a) = case deletedRecord of
                     !d -> isTrue# (reallyUnsafePtrEquality# a d ==# 1#)
 
 {-# INLINE toKey #-}
